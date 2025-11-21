@@ -37,6 +37,8 @@
 
 # Vite
 /dist
+/front/dist
+/backend/dist
 
 # TypeScript
 *.tsbuildinfo
