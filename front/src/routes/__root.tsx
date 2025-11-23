@@ -127,12 +127,36 @@ function NavLinks() {
         Home
       </Link>{' '}
       <Link
-        to="/listings"
+        to="/wordobabot"
         activeProps={{
           className: 'font-bold',
         }}
       >
-        Listings
+        Wordobabot
+      </Link>{' '}
+      <Link
+        to="/wordobabot2"
+        activeProps={{
+          className: 'font-bold',
+        }}
+      >
+        Wordobabot 2
+      </Link>{' '}
+      <Link
+        to="/hyougenbot"
+        activeProps={{
+          className: 'font-bold',
+        }}
+      >
+        Hyougenbot
+      </Link>{' '}
+      <Link
+        to="/cartes"
+        activeProps={{
+          className: 'font-bold',
+        }}
+      >
+        Cartes
       </Link>{' '}
       {isDriver && (
         <>
