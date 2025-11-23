@@ -25,11 +25,15 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
   const [answer, setAnswer] = useState('')
   const [openDates, setOpenDates] = useState<Set<string>>(new Set())
   const [sessionFinished, setSessionFinished] = useState(false)
+  const [showSummary, setShowSummary] = useState(false)
+  const [completionRecorded, setCompletionRecorded] = useState(false)
   const [attempts, setAttempts] = useState<
     {
       wordId: string
       guess: string
       correct: boolean
+      timedOut?: boolean
+      countsForStats?: boolean
       timestamp: number
       expected: {
         word: string
@@ -95,14 +99,17 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
   const [activeSession, setActiveSession] = useState<{
     id: string
     datasetId: string
-    params: {
-      wordDuration: number
-      maxDuration: number
-      wordCount: number
-      selectionMode: 'random' | 'ordered'
-      cardVisibleCount: number
-    }
-  } | null>(null)
+      params: {
+        wordDuration: number
+        maxDuration: number
+        wordCount: number
+        selectionMode: 'random' | 'ordered'
+        cardVisibleCount: number
+        requiredSuccesses: number
+        requiredPercent: number
+        successMode: 'count' | 'percentage'
+      }
+    } | null>(null)
   const [showNewSession, setShowNewSession] = useState(false)
   const defaultCardVisibleCount = 4
   const [sessionForm, setSessionForm] = useState({
@@ -112,6 +119,9 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
     wordCount: 10,
     selectionMode: 'random' as 'random' | 'ordered',
     cardVisibleCount: defaultCardVisibleCount,
+    requiredSuccesses: 1,
+    requiredPercent: 70,
+    successMode: 'count' as 'count' | 'percentage',
   })
   const isCartes = variant === 'cartes'
   const cartesVisibleCount = isCartes
@@ -144,6 +154,8 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
       setSessionCountdown((prev) => {
         if (prev <= 1) {
           setSessionFinished(true)
+          setShowSummary(true)
+          setCompletionRecorded(false)
           return 0
         }
         return prev - 1
@@ -228,6 +240,7 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
       Math.min(sessionForm.wordCount, 20),
       sessionForm.selectionMode,
     )
+    console.log('[wordobabot] mots sélectionnés:', selectedWords)
 
     const newId = `W-${Math.floor(Math.random() * 900 + 100)}`
     const today = new Date().toISOString().slice(0, 10)
@@ -261,12 +274,16 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
         wordCount: Math.min(sessionForm.wordCount, 20),
         selectionMode: sessionForm.selectionMode,
         cardVisibleCount: sessionForm.cardVisibleCount,
+        requiredSuccesses: sessionForm.requiredSuccesses,
+        requiredPercent: sessionForm.requiredPercent,
+        successMode: sessionForm.successMode,
       },
     })
     setSessionWords(selectedWords)
     setCurrentIndex(0)
     setAttempts([])
     setSessionFinished(false)
+    setCompletionRecorded(false)
     setPaused(false)
     setCountdown(sessionForm.wordDuration)
     setSessionCountdown(sessionForm.maxDuration)
@@ -275,6 +292,100 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
   }
 
   const currentWord = sessionWords[currentIndex]
+  const getWordTallies = (wordId: string, attemptsList: typeof attempts) => {
+    const wordAttempts = attemptsList.filter(
+      (a) => a.wordId === wordId && (a.countsForStats ?? true),
+    )
+    const successes = wordAttempts.filter((a) => a.correct).length
+    const failures = wordAttempts.filter((a) => !a.correct).length
+    return { successes, failures }
+  }
+  const getWordCompletion = (wordId: string, attemptsList: typeof attempts) => {
+    const tally = getWordTallies(wordId, attemptsList)
+    const { requiredSuccesses, requiredPercent, successMode } = activeSession?.params ?? {
+      requiredSuccesses: 1,
+      requiredPercent: 70,
+      successMode: 'count',
+    }
+    if (successMode === 'percentage') {
+      const wordAttempts = attemptsList.filter(
+        (a) => a.wordId === wordId && (a.countsForStats ?? true),
+      )
+      const lastAttempts = wordAttempts.slice(-3)
+      const total = lastAttempts.length
+      const successes = lastAttempts.filter((a) => a.correct).length
+      const successRate = total === 0 ? 0 : Math.round((successes / total) * 100)
+      const completed = total > 0 && successRate >= requiredPercent
+      return { tally, completed, successRate, window: total }
+    }
+    const completed = tally.successes >= requiredSuccesses
+    return { tally, completed, successRate: 0, window: 0 }
+  }
+  useEffect(() => {
+    if (!sessionFinished || !activeSession || completionRecorded) return
+    setCompletionRecorded(true)
+    setCountdown(0)
+    const maxDuration = activeSession.params.maxDuration
+    const timeSpent = Math.min(maxDuration, maxDuration - sessionCountdown)
+    setSessionHistory((prev) =>
+      prev.map((group) => ({
+        ...group,
+        sessions: group.sessions.map((session) =>
+          session.id === activeSession.id
+            ? {
+                ...session,
+                status: 'Terminé',
+                endedAt: new Date().toISOString(),
+                timeSpent,
+              }
+            : session,
+        ),
+      })),
+    )
+  }, [sessionFinished, activeSession, completionRecorded, sessionCountdown])
+  const buildSessionSummary = () => {
+    const required = activeSession?.params.requiredSuccesses ?? 1
+    const requiredPercent = activeSession?.params.requiredPercent ?? 70
+    const successMode = activeSession?.params.successMode ?? 'count'
+    const maxDuration = activeSession?.params.maxDuration ?? 0
+    const timeSpent =
+      maxDuration && sessionCountdown >= 0
+        ? Math.min(maxDuration, maxDuration - sessionCountdown)
+        : 0
+    const perWord = sessionWords.map((word) => {
+      const completion = getWordCompletion(word.id, attempts)
+      const tally = completion.tally
+      const total = tally.successes + tally.failures
+      const successRate =
+        successMode === 'percentage'
+          ? completion.successRate
+          : total === 0
+            ? 0
+            : Math.round((tally.successes / total) * 100)
+      return {
+        word,
+        tally,
+        successRate,
+        completed: completion.completed,
+      }
+    })
+    const attemptsForStats = attempts.filter((a) => a.countsForStats ?? true)
+    const totalAttempts = attemptsForStats.length
+    const totalSuccesses = attemptsForStats.filter((a) => a.correct).length
+    const totalFailures = totalAttempts - totalSuccesses
+    const overallRate = totalAttempts === 0 ? 0 : Math.round((totalSuccesses / totalAttempts) * 100)
+    return {
+      perWord,
+      totalAttempts,
+      totalSuccesses,
+      totalFailures,
+      overallRate,
+      required,
+      requiredPercent,
+      successMode,
+      timeSpent,
+    }
+  }
 
   const handleAdvance = (
     successful: boolean,
@@ -285,30 +396,57 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
     if (!currentWord) return
     const guess =
       forcedGuess ?? (timedOut ? '[timeout]' : answer.trim() || '[vide]')
+    console.log('[wordobabot] réponse', {
+      index: currentIndex,
+      wordId: currentWord.id,
+      word: currentWord.word,
+      guess,
+      successful,
+      timedOut,
+      forceAdvance,
+    })
 
-    setAttempts((prev) => [
-      ...prev,
-      {
-        wordId: currentWord.id,
-        guess,
-        correct: successful,
-        timestamp: Date.now(),
-        expected: {
-          word: currentWord.word,
-          reading: currentWord.reading,
-          romaji: currentWord.romaji,
-          translation_fr: currentWord.translation_fr,
-          translation_en: currentWord.translation_en,
-        },
+    const countsForStats = successful || timedOut || forceAdvance
+    const attemptEntry = {
+      wordId: currentWord.id,
+      guess,
+      correct: successful,
+      timedOut,
+      countsForStats,
+      timestamp: Date.now(),
+      expected: {
+        word: currentWord.word,
+        reading: currentWord.reading,
+        romaji: currentWord.romaji,
+        translation_fr: currentWord.translation_fr,
+        translation_en: currentWord.translation_en,
       },
-    ])
+    }
+    const attemptsAfter = [...attempts, attemptEntry]
+    setAttempts(attemptsAfter)
 
     if (successful || timedOut || forceAdvance) {
-      const nextIndex = currentIndex + 1
-      if (nextIndex >= sessionWords.length) {
+      const unresolvedIndices = sessionWords
+        .map((word, idx) => ({
+          idx,
+          completion: getWordCompletion(word.id, attemptsAfter),
+        }))
+        .filter((item) => !item.completion.completed)
+        .map((item) => item.idx)
+
+      if (unresolvedIndices.length === 0) {
         setSessionFinished(true)
+        setShowSummary(true)
+        setCountdown(0)
+        setSessionCountdown(0)
+        setCompletionRecorded(false)
+        setAnswer('')
         return
       }
+
+      const nextIndex =
+        unresolvedIndices.find((idx) => idx > currentIndex) ??
+        unresolvedIndices[0]
       setCurrentIndex(nextIndex)
       setCountdown(activeSession?.params.wordDuration ?? 20)
       setAnswer('')
@@ -317,10 +455,13 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
 
   const getWordStatus = (wordId: string | undefined) => {
     if (!wordId) return 'pending'
-    const wordAttempts = attempts.filter((a) => a.wordId === wordId)
+    const wordAttempts = attempts.filter(
+      (a) => a.wordId === wordId && (a.countsForStats ?? true),
+    )
     if (wordAttempts.length === 0) return 'pending'
     const last = wordAttempts[wordAttempts.length - 1]
     if (last.correct) return 'success'
+    if (last.timedOut) return 'expired'
     return 'fail'
   }
 
@@ -338,6 +479,8 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
   ) => {
     const wordAttempts = attempts.filter((a) => a.wordId === word.id)
     const status = getWordStatus(word.id)
+    const tally = getWordTallies(word.id, attempts)
+    const requiredSuccesses = activeSession?.params.requiredSuccesses ?? 1
     const isCartes = variant === 'cartes'
     const wrapperClass = isCartes
       ? `shrink-0 rounded-xl border px-6 py-8 transition-all duration-200 min-h-[340px] ${
@@ -349,7 +492,7 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
     const cardStyle = isCartes ? { width: `${cardWidthPercent}%` } : undefined
 
     return (
-      <div className={wrapperClass} style={cardStyle}>
+      <div className={wrapperClass} style={cardStyle} key={word.id}>
         <div className="rounded-md bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between gap-2">
             <div className="space-y-1">
@@ -375,6 +518,11 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
                   : status === 'fail'
                     ? 'À retravailler'
                     : 'En cours'}
+              </span>
+              <span className="text-xs text-slate-500">
+                {activeSession?.params.successMode === 'percentage'
+                  ? `Derniers essais: ${getWordCompletion(word.id, attempts).successRate}% (req ${activeSession?.params.requiredPercent ?? 70}%)`
+                  : `Succès ${tally.successes}/${requiredSuccesses} · Échecs ${tally.failures}`}
               </span>
               {!isActive && (
                 <button
@@ -529,15 +677,24 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
             <span className="rounded-md bg-white px-3 py-1 text-xs font-semibold text-slate-700 shadow-sm">
                 Timer global : {formatTimer(sessionCountdown)}
               </span>
-              <span className="rounded-md bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
-                Décompte : {formatTimer(countdown)}
+            <span className="rounded-md bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
+              Décompte : {formatTimer(countdown)}
+            </span>
+            {activeSession && (
+              <span className="rounded-md bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-800">
+                Dataset: {activeSession.datasetId} · {activeSession.params.wordCount} mots · {activeSession.params.wordDuration}s/mot
+                {isCartes && ` · ${activeSession.params.cardVisibleCount} cartes visibles`}
               </span>
-              {activeSession && (
-                <span className="rounded-md bg-blue-100 px-3 py-1 text-xs font-semibold text-blue-800">
-                  Dataset: {activeSession.datasetId} · {activeSession.params.wordCount} mots · {activeSession.params.wordDuration}s/mot
-                  {isCartes && ` · ${activeSession.params.cardVisibleCount} cartes visibles`}
-                </span>
-              )}
+            )}
+            {sessionFinished && (
+              <button
+                type="button"
+                onClick={() => setShowSummary(true)}
+                className="rounded-md bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-200"
+              >
+                Voir le résumé
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -768,11 +925,11 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
                     className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                   />
                 </label>
-                <label className="block space-y-1 text-sm">
-                  <span className="font-semibold text-slate-700">
-                    Durée max (s)
-                  </span>
-                  <input
+              <label className="block space-y-1 text-sm">
+                <span className="font-semibold text-slate-700">
+                  Durée max (s)
+                </span>
+                <input
                     type="number"
                     min={30}
                     value={sessionForm.maxDuration}
@@ -785,6 +942,89 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
                     className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
                   />
                 </label>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2">
+                <fieldset className="space-y-2 rounded-md border border-slate-200 p-3">
+                  <legend className="px-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Condition de succès
+                  </legend>
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="radio"
+                      name="success-mode"
+                      value="count"
+                      checked={sessionForm.successMode === 'count'}
+                      onChange={() =>
+                        setSessionForm((prev) => ({
+                          ...prev,
+                          successMode: 'count',
+                        }))
+                      }
+                    />
+                    Succès requis par mot
+                  </label>
+                  <label className="flex items-center gap-2 text-sm text-slate-700">
+                    <input
+                      type="radio"
+                      name="success-mode"
+                      value="percentage"
+                      checked={sessionForm.successMode === 'percentage'}
+                      onChange={() =>
+                        setSessionForm((prev) => ({
+                          ...prev,
+                          successMode: 'percentage',
+                        }))
+                      }
+                    />
+                    Pourcentage requis (3 derniers essais)
+                  </label>
+                </fieldset>
+
+                {sessionForm.successMode === 'count' ? (
+                  <label className="block space-y-1 text-sm">
+                    <span className="font-semibold text-slate-700">
+                      Succès requis par mot
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={sessionForm.requiredSuccesses}
+                      onChange={(e) =>
+                        setSessionForm((prev) => ({
+                          ...prev,
+                          requiredSuccesses: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    />
+                    <p className="text-xs text-slate-500">
+                      Chaque mot doit être réussi au moins ce nombre de fois avant la fin de la session.
+                    </p>
+                  </label>
+                ) : (
+                  <label className="block space-y-1 text-sm">
+                    <span className="font-semibold text-slate-700">
+                      Pourcentage requis (3 derniers essais)
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={sessionForm.requiredPercent}
+                      onChange={(e) =>
+                        setSessionForm((prev) => ({
+                          ...prev,
+                          requiredPercent: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-800 outline-none transition focus:border-slate-400 focus:ring-2 focus:ring-slate-200"
+                    />
+                    <p className="text-xs text-slate-500">
+                      Les 3 derniers essais d&apos;un mot doivent atteindre ce pourcentage de réussite.
+                    </p>
+                  </label>
+                )}
               </div>
 
               <label className="block space-y-1 text-sm">
@@ -830,6 +1070,94 @@ export function WordobabotPage({ variant = 'classic' }: { variant?: CardVariant 
               Sessions locales pour l&apos;instant. Ce schéma peut être
               sérialisé vers un backend ensuite.
             </p>
+          </div>
+        </div>
+      )}
+
+      {showSummary && sessionWords.length > 0 && (
+        <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/40 px-4">
+          <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-900">
+                Résumé de la session
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSummary(false)}
+                className="rounded-md border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              >
+                Fermer
+              </button>
+            </div>
+            {(() => {
+              const summary = buildSessionSummary()
+              return (
+                <div className="mt-4 space-y-4">
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
+                    <p className="text-sm font-semibold text-slate-800">
+                      Vue d&apos;ensemble
+                    </p>
+                    <div className="mt-2 flex flex-wrap gap-3 text-sm text-slate-700">
+                      <span>Succès totaux: {summary.totalSuccesses}</span>
+                      <span>Échecs totaux: {summary.totalFailures}</span>
+                      <span>
+                        Taux global: {summary.overallRate}%
+                      </span>
+                      {summary.successMode === 'count' ? (
+                        <span>
+                          Succès requis par mot: {summary.required}
+                        </span>
+                      ) : (
+                        <span>
+                          Taux requis (3 derniers): {summary.requiredPercent}%
+                        </span>
+                      )}
+                      <span>Durée de la session: {formatTimer(summary.timeSpent)}</span>
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-100 text-left text-xs uppercase text-slate-600">
+                        <tr>
+                          <th className="px-3 py-2">Mot</th>
+                          <th className="px-3 py-2">Lecture</th>
+                          <th className="px-3 py-2">Succès</th>
+                          <th className="px-3 py-2">Échecs</th>
+                          <th className="px-3 py-2">Taux</th>
+                          <th className="px-3 py-2">Statut</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summary.perWord.map((row) => (
+                          <tr key={row.word.id} className="border-t border-slate-200">
+                            <td className="px-3 py-2 font-semibold text-slate-900">{row.word.word}</td>
+                            <td className="px-3 py-2 text-slate-700">
+                              {row.word.reading} / {row.word.romaji}
+                            </td>
+                            <td className="px-3 py-2 text-emerald-700">{row.tally.successes}</td>
+                            <td className="px-3 py-2 text-rose-700">{row.tally.failures}</td>
+                            <td className="px-3 py-2 text-slate-800">{row.successRate}%</td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`rounded-md px-2 py-1 text-xs font-semibold ${
+                                  row.completed
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {row.completed ? 'Atteint' : 'À compléter'}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                </div>
+              )
+            })()}
           </div>
         </div>
       )}
